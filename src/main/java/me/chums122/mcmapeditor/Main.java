@@ -365,7 +365,7 @@ public final class Main {
             if (previousRedo != null) {
                 previousRedo.discard();
             }
-            return new Mutated(count, backup, refresh(target));
+            return new Mutated(count, backup, changesMap(backup.files()) ? refresh(target) : null);
         }, result -> {
             history = result.backup;
             if (result.count != 0) {
@@ -395,13 +395,18 @@ public final class Main {
                 throw error;
             }
             backup.discard();
-            return new Replayed(inverse, refresh(target));
+            return new Replayed(inverse, changesMap(inverse.files()) ? refresh(target) : null);
         }, result -> {
             history = redo ? result.inverse : null;
             redoHistory = redo ? null : result.inverse;
             applyRefresh(target, result.refreshed, Map.of());
             message.setText(redo ? "Last edit redone" : "Last edit undone");
         }, this::showFailure);
+    }
+
+    private static boolean changesMap(Collection<Path> files) {
+        return files.stream().map(path -> path.getFileName().toString())
+                .anyMatch(name -> name.endsWith(".mca") || name.endsWith(".mcc"));
     }
 
     private Refreshed refresh(World.Dimension target) {

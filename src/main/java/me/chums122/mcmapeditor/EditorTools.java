@@ -47,12 +47,12 @@ final class EditorTools {
         var edit = new JMenu("Edit");
         var chunk = new JMenu("Chunk");
         var view = new JMenu("View");
-        var location = new JMenu("Locations");
+        var world = new JMenu("World");
         var structures = new JMenu("Structures");
         menu.add(edit);
         menu.add(chunk);
         menu.add(view);
-        menu.add(location);
+        menu.add(world);
         menu.add(structures);
 
         int shortcut = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
@@ -110,9 +110,11 @@ final class EditorTools {
         item(view, "Use Installed Version Automatically", this::hasWorld, this::autoTextures);
         item(view, "Texture Source…", () -> true, this::textureSource);
 
-        item(location, "Go to World Spawn", this::hasWorld, this::goToSpawn);
-        item(location, "Set World Spawn…", this::hasWorld, this::setSpawn);
-        item(location, "Move Saved Player…", this::hasWorld, this::movePlayer);
+        item(world, "Generation Settings…", this::hasWorld, this::generationSettings);
+        world.addSeparator();
+        item(world, "Go to World Spawn", this::hasWorld, this::goToSpawn);
+        item(world, "Set World Spawn…", this::hasWorld, this::setSpawn);
+        item(world, "Move Saved Player…", this::hasWorld, this::movePlayer);
 
         item(structures, "Import to Clipboard…", () -> true, this::importStructure);
         item(structures, "Export Selection…", this::hasArea, this::exportStructure);
@@ -504,6 +506,19 @@ final class EditorTools {
                 return path;
             }, result -> app.message.setText("Exported " + result.getFileName()), app::showFailure);
         }
+    }
+
+    private void generationSettings() {
+        Path root = app.world.root;
+        app.work("Reading world generation settings…", () -> WorldGeneration.open(root), opened -> {
+            var edited = WorldGenerationDialog.show(app.frame, opened);
+            if (edited == null || edited.equals(opened.settings())) {
+                app.message.setText("World generation settings unchanged");
+                return;
+            }
+            app.mutate("Saving world generation settings…", () -> List.of(opened.source()), app.map.copySelection(),
+                    () -> WorldGeneration.save(opened, edited), ignored -> "World generation settings saved");
+        }, app::showFailure);
     }
 
     private void goToSpawn() {

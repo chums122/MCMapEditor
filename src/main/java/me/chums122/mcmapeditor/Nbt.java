@@ -6,8 +6,10 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +48,19 @@ final class Nbt {
     static void writeGzip(Path path, Root root) throws IOException {
         try (var out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(path))))) {
             write(out, root);
+        }
+    }
+
+    static void writeGzipAtomically(Path path, Root root) throws IOException {
+        Path staged = Files.createTempFile(path.toAbsolutePath().getParent(), ".mcmapeditor-metadata-", ".tmp");
+        try {
+            writeGzip(staged, root);
+            try (var channel = FileChannel.open(staged, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+            RegionFile.replace(staged, path);
+        } finally {
+            Files.deleteIfExists(staged);
         }
     }
 

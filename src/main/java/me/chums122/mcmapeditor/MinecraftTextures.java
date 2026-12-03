@@ -57,18 +57,24 @@ final class MinecraftTextures {
     static MinecraftTextures detect(Path world) {
         try {
             var data = Nbt.readGzip(world.resolve("level.dat")).data().compound("Data");
-            var version = data == null ? null : data.compound("Version");
-            String name = version == null ? null : version.string("Name", null);
-            if (name != null && name.matches("[A-Za-z0-9._-]+") && !name.equals(".") && !name.equals("..")) {
-                Path jar = minecraftDirectory().resolve("versions").resolve(name).resolve(name + ".jar");
-                if (Files.isRegularFile(jar)) {
-                    return load(jar);
-                }
+            Path jar = installedClient(data);
+            if (jar != null) {
+                return load(jar);
             }
         } catch (IOException ignored) {
             // Opening a world also works without an available client jar.
         }
         return NONE;
+    }
+
+    static Path installedClient(Nbt.Compound levelData) {
+        var version = levelData == null ? null : levelData.compound("Version");
+        String name = version == null ? null : version.string("Name", null);
+        if (name == null || !name.matches("[A-Za-z0-9._-]+") || name.equals(".") || name.equals("..")) {
+            return null;
+        }
+        Path jar = minecraftDirectory().resolve("versions").resolve(name).resolve(name + ".jar");
+        return Files.isRegularFile(jar) ? jar : null;
     }
 
     static MinecraftTextures load(Path path) throws IOException {

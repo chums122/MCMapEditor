@@ -43,7 +43,7 @@ final class WorldLocations {
             data.put("SpawnY", position.y);
             data.put("SpawnZ", position.z);
         }
-        write(world.resolve("level.dat"), root);
+        Nbt.writeGzipAtomically(world.resolve("level.dat"), root);
     }
 
     static List<Player> players(Path world) throws IOException {
@@ -81,7 +81,7 @@ final class WorldLocations {
         payload.remove("RootVehicle");
         payload.remove("FallDistance");
         payload.remove("fall_distance");
-        write(player.path, root);
+        Nbt.writeGzipAtomically(player.path, root);
     }
 
     static String describe(Nbt.Compound value) {
@@ -124,15 +124,5 @@ final class WorldLocations {
             throw new IOException("level.dat has no world metadata");
         }
         return data;
-    }
-
-    private static void write(Path path, Nbt.Root root) throws IOException {
-        Path staged = Files.createTempFile(path.getParent(), ".mcmapeditor-metadata-", ".tmp");
-        try {
-            Nbt.writeGzip(staged, root);
-            RegionFile.replace(staged, path);
-        } finally {
-            Files.deleteIfExists(staged);
-        }
     }
 }
