@@ -11,6 +11,8 @@ mvn package
 java -jar target/mcmapeditor.jar
 ```
 
+Run `mvn -DtestMinecraft=true test` to include the optional integration test against installed Minecraft releases. It writes to a temporary world.
+
 To open a save at launch, pass the directory containing `level.dat`.
 
 ```sh
@@ -24,6 +26,7 @@ Close the world in Minecraft or stop its server, then back up the save and open 
 - **Chunks** — Click to toggle a chunk, drag to add a rectangle, and Shift-drag to remove chunks.
 - **Blocks** — Toggle **Block Selection**, then drag on the map. In **Edit → Block Bounds**, enter the two inclusive XYZ corners or adjust the Y range. The teal outline shows the selection's XZ footprint.
 - **View** — Right- or middle-drag to pan, scroll to zoom, and use **Fit Map** or **View → Go to Coordinates** to reposition. **View at Y** shows the highest visible block at or below the chosen height. **Preview Selection in 3D** opens an orbitable voxel preview of a block selection.
+- **View → High-Quality Overview** samples each saved chunk in the rendered regions. This takes longer to load and preserves finer details such as shorelines and roads. Turn it off for faster sampling. When more than 2,048 regions are visible, the overview loads the nearest 2,048. Pan or zoom to see the others. Water uses a fixed blue tint.
 - **Textures** — The editor looks for the client JAR matching the save's Minecraft version in the standard launcher directory on macOS, Windows, or Linux. For another launcher or install path, use **View → Choose Minecraft Client JAR** and choose the client archive under `versions/<version>/<version>.jar`. No Minecraft assets are bundled. The map samples the client textures for block colors and displays texture detail when zoomed in. Top-face selection, biome tint, and shading are approximate.
 
 ## Edit the save
@@ -32,7 +35,7 @@ Close the world in Minecraft or stop its server, then back up the save and open 
 | --- | --- |
 | **Edit** | Fill, replace, delete, cut, copy, paste, clone, or move an XYZ block selection. Rotate or mirror the clipboard. Inspect a block and its block entity data. Count blocks and entities in the selection and export the counts as CSV. |
 | **Brush** | Paint or replace at a fixed height with a round, diamond, or square brush. Stamp the clipboard onto the map, or flood-fill matching blocks inside the current XYZ selection. |
-| **Chunk** | Invert the chunk selection, prune outside it, delete entities by chunk, or generate flat terrain in missing chunks in vanilla dimensions. Delete selected chunks from the toolbar. |
+| **Chunk** | Invert the chunk selection, prune outside it, delete entities by chunk, or generate missing chunks with Superflat layers or installed Minecraft. Delete selected chunks from the toolbar. |
 | **World** | Edit generation settings, go to or set the world spawn, or move a saved player. |
 | **Structures** | Import to the clipboard or export blocks, block entities, and entities as Sponge v3 `.schem` or Minecraft structure block `.nbt`. Import placement uses the minimum block coordinate you enter. |
 
@@ -42,8 +45,17 @@ Block writes require fully generated chunks from 1.21.5 or newer. Open an older 
 
 ### World generation
 
-Open **World → Generation Settings** to edit the seed, structure generation, or the bonus-chest option for world initialization. The vanilla noise Overworld offers Normal, Large Biomes, and Amplified. An existing flat Overworld offers biome, lakes, biome features, and block layers in bottom-to-top order. Enter layers such as `3 minecraft:dirt`, one per line.
+**World → Generation Settings** controls future terrain. Switch a vanilla Overworld between Normal, Large Biomes, Amplified, and Superflat. Superflat lets you choose a biome, lakes, biome features, and layers. You can also edit the seed, structures, and bonus chest. Custom generators retain their terrain configuration. Changes can leave visible borders beside existing terrain.
 
-Minecraft uses the saved settings when it generates chunks. Existing terrain stays in place, and changing the seed or terrain preset can leave visible borders. Custom generators retain their terrain configuration. Use **Undo Last Edit** to restore the previous settings during the same editor session.
+**Chunk → Generate Chunks** opens a separate map. Drag over empty space or enter inclusive chunk coordinates. A block selection on the main map provides the initial rectangle. The preview counts missing and existing chunks. Generate fills only missing chunks, up to 1,024 per rectangle, and leaves the world's generation settings unchanged. Use **Edit → Undo Last Edit** to revert the operation.
 
-The main editor is top-down. The 3D window previews a selection. Flat generation creates new chunks using the chosen surface height and block; seed-based generation is handled by Minecraft.
+- **Superflat** places exactly the listed layers, starting at Y −64 in the Overworld and Y 0 in the Nether and End. Enter one height and block ID per line, bottom to top. Area generation places blocks and biome data only. For example, this puts the grass surface at Y 63 in the Overworld.
+
+  ```text
+  1 minecraft:bedrock
+  124 minecraft:stone
+  2 minecraft:dirt
+  1 minecraft:grass_block
+  ```
+
+- **Installed Minecraft** uses vanilla Overworld generation from a local Java Edition 26.1–26.3 release in the standard launcher directory. Choose a version, preset, seed, and structure setting. Only versions with a data version no newer than the save are offered. The helper needs JDK 25 or the launcher's Java 25 runtime and the installed game libraries. It generates a temporary world and imports terrain chunks, including block entities. Server plugins, custom data packs, separate entity files, and blending with existing terrain are outside this workflow.

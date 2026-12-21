@@ -7,17 +7,12 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JScrollPane;
-import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import java.awt.BorderLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
-import java.util.TreeSet;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 final class WorldGenerationDialog {
     static WorldGeneration.Settings show(java.awt.Component owner, WorldGeneration.Opened opened) {
@@ -38,12 +33,12 @@ final class WorldGenerationDialog {
 
         var terrain = new JPanel(new GridBagLayout());
         terrain.setBorder(BorderFactory.createTitledBorder("Overworld Terrain"));
-        Supplier<WorldGeneration.Terrain> editedTerrain = switch (original.terrain()) {
-            case WorldGeneration.Noise noise -> noiseControls(terrain, noise);
-            case WorldGeneration.Flat flat -> flatControls(terrain, flat, opened.catalog());
+        TerrainControls editedTerrain = switch (original.terrain()) {
+            case WorldGeneration.Noise noise -> terrainControls(terrain, noise, opened.catalog());
+            case WorldGeneration.Flat flat -> terrainControls(terrain, flat, opened.catalog());
             case WorldGeneration.Custom custom -> {
                 row(terrain, 0, "Generator", new JLabel(custom.generator()));
-                yield () -> custom;
+                yield parent -> custom;
             }
         };
 
@@ -57,8 +52,8 @@ final class WorldGenerationDialog {
         while (JOptionPane.showOptionDialog(owner, panel, "World Generation Settings", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.PLAIN_MESSAGE, null, choices, choices[0]) == 0) {
             try {
-                WorldGeneration.Terrain nextTerrain = editedTerrain.get();
-                WorldGeneration.validateTerrain(original.terrain(), nextTerrain, opened.catalog());
+                WorldGeneration.Terrain nextTerrain = editedTerrain.get(owner);
+                if (nextTerrain == null) continue;
                 return new WorldGeneration.Settings(WorldGeneration.parseSeed(seed.getText()), structures.isSelected(),
                         chest.isSelected(), nextTerrain);
             } catch (IllegalArgumentException e) {
@@ -68,32 +63,39 @@ final class WorldGenerationDialog {
         return null;
     }
 
-    private static Supplier<WorldGeneration.Terrain> noiseControls(JPanel panel, WorldGeneration.Noise noise) {
-        var preset = new JComboBox<>(WorldGeneration.NoisePreset.values());
-        preset.setSelectedItem(noise.preset());
-        row(panel, 0, "Terrain preset", preset);
-        return () -> new WorldGeneration.Noise((WorldGeneration.NoisePreset) preset.getSelectedItem());
+    private interface TerrainControls {
+        WorldGeneration.Terrain get(java.awt.Component owner);
     }
 
-    private static Supplier<WorldGeneration.Terrain> flatControls(JPanel panel, WorldGeneration.Flat flat,
-                                                                  WorldGeneration.Catalog catalog) {
-        var biomes = new TreeSet<>(catalog.biomes());
-        biomes.add(flat.biome());
-        var biome = new JComboBox<>(biomes.toArray(String[]::new));
-        biome.setSelectedItem(flat.biome());
-        var features = new JCheckBox("Decorate with biome features", flat.features());
-        var lakes = new JCheckBox("Generate lakes", flat.lakes());
-        var layerText = flat.layers().stream().map(layer -> layer.height() + " " + layer.block())
-                .collect(Collectors.joining("\n"));
-        var layers = new JTextArea(layerText, 7, 30);
-        layers.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, layers.getFont().getSize()));
-        row(panel, 0, "Biome", biome);
-        row(panel, 1, "", features);
-        row(panel, 2, "", lakes);
-        row(panel, 3, "<html>Layers<br>Bottom to top</html>", new JScrollPane(layers));
-        row(panel, 4, "", new JLabel("Enter a height and block ID on each line."));
-        return () -> new WorldGeneration.Flat((String) biome.getSelectedItem(), features.isSelected(), lakes.isSelected(),
-                layers.getText().equals(layerText) ? flat.layers() : WorldGeneration.parseLayers(layers.getText()));
+    private static TerrainControls terrainControls(JPanel panel, WorldGeneration.Terrain current,
+                                                     WorldGeneration.Catalog catalog) {
+        var type = new JComboBox<>(new String[]{"Minecraft", "Superflat"});
+        var preset = new JComboBox<>(WorldGeneration.NoisePreset.values());
+        if (current instanceof WorldGeneration.Noise noise) preset.setSelectedItem(noise.preset());
+        var flat = new SuperflatPanel(current instanceof WorldGeneration.Flat saved ? saved : WorldGeneration.CLASSIC,
+                catalog, true, true);
+        var controls = new JPanel(new BorderLayout());
+        row(panel, 0, "Generator", type);
+        row(panel, 1, "", controls);
+        type.addActionListener(e -> {
+            controls.removeAll();
+            controls.add(type.getSelectedIndex() == 1 ? flat : preset);
+            controls.revalidate();
+            var dialog = javax.swing.SwingUtilities.getWindowAncestor(panel);
+            if (dialog != null) {
+                dialog.pack();
+                dialog.setLocationRelativeTo(dialog.getOwner());
+            }
+        });
+        type.setSelectedIndex(current instanceof WorldGeneration.Flat ? 1 : 0);
+        return owner -> {
+            if (type.getSelectedIndex() == 0) {
+                return new WorldGeneration.Noise((WorldGeneration.NoisePreset) preset.getSelectedItem());
+            }
+            var next = flat.value();
+            WorldGeneration.validateTerrain(current, next, catalog);
+            return flat.confirmBlocks(owner, next) ? next : null;
+        };
     }
 
     private static void row(JPanel panel, int index, String text, javax.swing.JComponent control) {

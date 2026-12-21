@@ -68,6 +68,48 @@ class WorldGenerationTest {
     }
 
     @Test
+    void usesOverworldSettingsOnlyWhenWorldLevelFileIsAbsent() throws Exception {
+        var source = Nbt.compound(Map.of("type", "minecraft:multi_noise", "preset", "minecraft:overworld"));
+        var noise = Nbt.compound(Map.of("type", "minecraft:noise", "settings", "minecraft:overworld", "biome_source", source));
+        Path global = prepare(root, options(noise), true);
+        Path local = root.resolve("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat");
+        Files.createDirectories(local.getParent());
+        Files.move(global, local);
+
+        var opened = WorldGeneration.open(root);
+        assertEquals(local, opened.source());
+        assertEquals(new WorldGeneration.Noise(WorldGeneration.NoisePreset.NORMAL), opened.settings().terrain());
+        var edited = new WorldGeneration.Settings(42, false, false, opened.settings().terrain());
+        assertEquals(1, WorldGeneration.save(opened, edited));
+        assertEquals(edited, WorldGeneration.open(root).settings());
+        assertFalse(Files.exists(global));
+
+        prepare(root, options(noise), true);
+        assertEquals(global, WorldGeneration.open(root).source());
+        assertEquals(7L, WorldGeneration.open(root).settings().seed());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void switchesBetweenNoiseAndCustomLayers(boolean modern) throws Exception {
+        var source = Nbt.compound(Map.of("type", "minecraft:multi_noise", "preset", "minecraft:overworld"));
+        var noise = Nbt.compound(Map.of("type", "minecraft:noise", "settings", "minecraft:overworld", "biome_source", source));
+        var store = prepare(root, options(noise), modern);
+        var original = WorldGeneration.open(root);
+        var flat = new WorldGeneration.Flat("minecraft:desert", true, false,
+                WorldGeneration.parseLayers("1 bedrock\n62 sandstone\n3 sand"));
+        var edited = new WorldGeneration.Settings(7, true, false, flat);
+        WorldGeneration.save(original, edited);
+        var reopened = WorldGeneration.open(root);
+        assertEquals(edited, reopened.settings());
+        var generator = stored(store, modern).compound("dimensions").compound("minecraft:overworld").compound("generator");
+        assertFalse(generator.containsKey("biome_source"));
+        assertEquals("minecraft:flat", generator.get("type"));
+        WorldGeneration.save(reopened, original.settings());
+        assertEquals(noise, stored(store, modern).compound("dimensions").compound("minecraft:overworld").compound("generator"));
+    }
+
+    @Test
     void switchesVanillaNoiseSettingsWithoutMaterializingAbsentOptions() throws Exception {
         var source = Nbt.compound(Map.of("type", "minecraft:multi_noise", "preset", "minecraft:overworld"));
         var noise = Nbt.compound(Map.of("type", "minecraft:noise", "settings", "minecraft:overworld", "biome_source", source));
@@ -83,6 +125,34 @@ class WorldGenerationTest {
         var generator = saved.compound("dimensions").compound("minecraft:overworld").compound("generator");
         assertEquals("minecraft:amplified", generator.string("settings", ""));
         assertEquals(source, generator.compound("biome_source"));
+    }
+
+    @Test
+    void fallbackAllowsManualLayersWhenNoClientIsInstalled() {
+        var fallback = WorldGeneration.catalog(null);
+        assertFalse(fallback.hasClient());
+        var manual = new WorldGeneration.Flat("minecraft:plains", false, false,
+                WorldGeneration.parseLayers("1 glass\n3 oak_planks"));
+        WorldGeneration.validateTerrain(WorldGeneration.CLASSIC, manual, fallback);
+        var limited = new WorldGeneration.Catalog(fallback.blocks(), fallback.biomes(), true);
+        assertThrows(IllegalArgumentException.class, () ->
+                WorldGeneration.validateTerrain(WorldGeneration.CLASSIC, manual, limited));
+    }
+
+    @Test
+    void rejectsLinkedSettingsAndBackupPathsOutsideWorld() throws Exception {
+        Path world = Files.createDirectory(root.resolve("world"));
+        Path store = prepare(world, options(new Nbt.Compound()), true);
+        Path outside = Files.move(world.resolve("data"), root.resolve("elsewhere"));
+        try {
+            Files.createSymbolicLink(world.resolve("data"), outside);
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException e) {
+            org.junit.jupiter.api.Assumptions.abort("Symbolic links unavailable");
+        }
+        assertThrows(java.io.IOException.class, () -> WorldGeneration.open(world));
+        assertThrows(java.io.IOException.class, () -> EditBackup.capture(world, List.of(store)));
+        assertThrows(java.io.IOException.class, () -> EditBackup.capture(world,
+                List.of(world.resolve("data/new/r.0.0.mca"))));
     }
 
     @Test

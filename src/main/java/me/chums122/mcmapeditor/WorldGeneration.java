@@ -21,7 +21,7 @@ final class WorldGeneration {
             "minecraft:dirt", "minecraft:grass_block", "minecraft:gravel", "minecraft:red_sand", "minecraft:sand",
             "minecraft:sandstone", "minecraft:snow_block", "minecraft:stone", "minecraft:water"),
             Set.of("minecraft:badlands", "minecraft:desert", "minecraft:forest", "minecraft:plains",
-                    "minecraft:savanna", "minecraft:snowy_plains", "minecraft:swamp", "minecraft:taiga"));
+                    "minecraft:savanna", "minecraft:snowy_plains", "minecraft:swamp", "minecraft:taiga"), false);
 
     enum NoisePreset {
         NORMAL(OVERWORLD, "Normal"),
@@ -56,9 +56,11 @@ final class WorldGeneration {
         }
     }
     record Layer(int height, String block) {}
+    static final Flat CLASSIC = new Flat("minecraft:plains", false, false, List.of(
+            new Layer(1, "minecraft:bedrock"), new Layer(2, "minecraft:dirt"), new Layer(1, "minecraft:grass_block")));
     record Custom(String generator) implements Terrain {}
     record Settings(long seed, boolean structures, boolean bonusChest, Terrain terrain) {}
-    record Catalog(Set<String> blocks, Set<String> biomes) {}
+    record Catalog(Set<String> blocks, Set<String> biomes, boolean hasClient) {}
     record Opened(Path world, Path source, Settings settings, Catalog catalog) {}
     private record Document(Path source, Nbt.Root root, Nbt.Compound options, String structureKey, Path client) {
         Nbt.Compound generator() {
@@ -72,7 +74,7 @@ final class WorldGeneration {
     static Opened open(Path world) throws IOException {
         Document document = read(world);
         Settings settings = options(document);
-        Catalog catalog = settings.terrain instanceof Flat ? catalog(document.client) : FALLBACK;
+        Catalog catalog = catalog(document.client);
         return new Opened(world, document.source, settings, catalog);
     }
 
@@ -96,10 +98,25 @@ final class WorldGeneration {
             writeFlag(document.options, "bonus_chest", edited.bonusChest);
         }
         if (!previous.terrain.equals(edited.terrain)) {
+            var generator = document.generator();
             if (edited.terrain instanceof Noise noise) {
-                document.generator().put("settings", noise.preset.id);
+                if (previous.terrain instanceof Flat) {
+                    generator.put("type", "minecraft:noise");
+                    generator.put("biome_source", Nbt.compound(java.util.Map.of(
+                            "type", "minecraft:multi_noise", "preset", OVERWORLD)));
+                }
+                generator.put("settings", noise.preset.id);
             } else if (edited.terrain instanceof Flat flat) {
-                saveFlat(document.generator().compound("settings"), (Flat) previous.terrain, flat);
+                if (previous.terrain instanceof Flat old) {
+                    saveFlat(generator.compound("settings"), old, flat);
+                } else {
+                    generator.put("type", "minecraft:flat");
+                    generator.remove("biome_source");
+                    var settings = new Nbt.Compound();
+                    settings.put("structure_overrides", new Nbt.TagList(8, List.of("minecraft:strongholds", "minecraft:villages")));
+                    saveFlat(settings, null, flat);
+                    generator.put("settings", settings);
+                }
             }
         }
         Nbt.writeGzipAtomically(document.source, document.root);
@@ -142,22 +159,26 @@ final class WorldGeneration {
         if (previous.equals(edited)) {
             return;
         }
-        if (previous instanceof Noise && edited instanceof Noise) {
+        if (!(previous instanceof Custom) && edited instanceof Noise) {
             return;
         }
-        if (!(previous instanceof Flat old) || !(edited instanceof Flat next)) {
+        if (previous instanceof Custom || !(edited instanceof Flat next)) {
             throw new IllegalArgumentException("The current Overworld generator cannot be changed with these controls.");
         }
+        Flat old = previous instanceof Flat flat ? flat : CLASSIC;
         if (!next.biome.equals(old.biome) && !catalog.biomes.contains(next.biome)) {
             throw new IllegalArgumentException("Unknown flat-world biome " + next.biome + ".");
         }
         if (!next.layers.equals(old.layers)) {
+            if (next.layers.isEmpty()) {
+                throw new IllegalArgumentException("Enter at least one layer.");
+            }
             long total = 0;
             for (Layer layer : next.layers) {
-                if (layer.height < 0 || (total += layer.height) > OVERWORLD_HEIGHT) {
-                    throw new IllegalArgumentException("Flat layers must have nonnegative heights totaling at most " + OVERWORLD_HEIGHT + " blocks.");
+                if (layer.height <= 0 || (total += layer.height) > OVERWORLD_HEIGHT) {
+                    throw new IllegalArgumentException("Flat layers must have positive heights totaling at most " + OVERWORLD_HEIGHT + " blocks.");
                 }
-                if (!catalog.blocks.contains(layer.block)
+                if (catalog.hasClient() && !catalog.blocks.contains(layer.block)
                         && old.layers.stream().noneMatch(existing -> existing.block.equals(layer.block))) {
                     throw new IllegalArgumentException("Unknown flat layer block " + layer.block + ". Use a vanilla block from the matching installation or a block already in the layers.");
                 }
@@ -174,7 +195,14 @@ final class WorldGeneration {
         }
         Path client = MinecraftTextures.installedClient(data);
         Path modern = world.resolve(SETTINGS_FILE);
+        // Some server saves store generation settings alongside the Overworld's data.
+        if (Files.notExists(modern, LinkOption.NOFOLLOW_LINKS)) {
+            modern = world.resolve("dimensions/minecraft/overworld").resolve(SETTINGS_FILE);
+        }
         if (!Files.notExists(modern, LinkOption.NOFOLLOW_LINKS)) {
+            if (!modern.toRealPath().startsWith(world.toRealPath()) || !Files.isRegularFile(modern, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("World generation settings must be a regular file inside the save.");
+            }
             Nbt.Root root = Nbt.readGzip(modern);
             Nbt.Compound settings = root.data().compound("data");
             if (settings == null) {
@@ -234,16 +262,16 @@ final class WorldGeneration {
     }
 
     private static void saveFlat(Nbt.Compound data, Flat previous, Flat edited) {
-        if (!previous.biome.equals(edited.biome)) {
+        if (previous == null || !previous.biome.equals(edited.biome)) {
             data.put("biome", edited.biome);
         }
-        if (previous.features != edited.features) {
+        if (previous == null || previous.features != edited.features) {
             writeFlag(data, "features", edited.features);
         }
-        if (previous.lakes != edited.lakes) {
+        if (previous == null || previous.lakes != edited.lakes) {
             writeFlag(data, "lakes", edited.lakes);
         }
-        if (!previous.layers.equals(edited.layers)) {
+        if (previous == null || !previous.layers.equals(edited.layers)) {
             var layers = edited.layers.stream()
                     .map(layer -> Nbt.compound(java.util.Map.of("height", layer.height, "block", layer.block)))
                     .toList();
@@ -265,7 +293,7 @@ final class WorldGeneration {
         data.put(key, (byte) (value ? 1 : 0));
     }
 
-    private static Catalog catalog(Path client) {
+    static Catalog catalog(Path client) {
         if (client == null) {
             return FALLBACK;
         }
@@ -283,7 +311,7 @@ final class WorldGeneration {
                     }
                 }
             }
-            return new Catalog(Set.copyOf(blocks), Set.copyOf(biomes));
+            return new Catalog(Set.copyOf(blocks), Set.copyOf(biomes), true);
         } catch (IOException e) {
             return FALLBACK;
         }

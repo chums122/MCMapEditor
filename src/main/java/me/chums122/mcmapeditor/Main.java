@@ -337,24 +337,18 @@ public final class Main {
     void mutate(String label, Supplier<? extends Collection<Path>> paths, Map<RegionFile.Position, BitSet> selection,
                 Callable<Long> operation, java.util.function.LongFunction<String> resultLabel) {
         Path root = world.root;
+        mutate(label, selection, () -> EditBackup.apply(root, paths.get(), operation), resultLabel);
+    }
+
+    void mutate(String label, Map<RegionFile.Position, BitSet> selection, Callable<EditBackup.Applied> edit,
+                java.util.function.LongFunction<String> resultLabel) {
         World.Dimension target = dimension;
         EditBackup previous = history;
         EditBackup previousRedo = redoHistory;
         work(label, () -> {
-            EditBackup backup = EditBackup.capture(root, paths.get());
-            long count;
-            try {
-                count = operation.call();
-            } catch (Exception error) {
-                try {
-                    backup.restore();
-                    backup.discard();
-                } catch (IOException restore) {
-                    restore.addSuppressed(error);
-                    throw restore;
-                }
-                throw error;
-            }
+            var applied = edit.call();
+            EditBackup backup = applied.backup();
+            long count = applied.count();
             if (count == 0) {
                 backup.discard();
                 return new Mutated(0, previous, null);

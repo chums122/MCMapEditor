@@ -34,7 +34,7 @@ final class MapCanvas extends JComponent {
     private static final int REGION_BLOCKS = RegionFile.WIDTH * CHUNK_BLOCKS;
     private static final int TILE_CHUNKS = 8;
     private static final int TILE_BLOCKS = TILE_CHUNKS * CHUNK_BLOCKS;
-    private static final int CACHE_LIMIT = 512;
+    private static final int CACHE_LIMIT = 2400;
     private static final int DETAIL_LIMIT = 400;
     private static final double MIN_ZOOM = 1.0 / 128;
     private static final double MAX_ZOOM = 16;
@@ -52,7 +52,7 @@ final class MapCanvas extends JComponent {
     }
 
     private record Chunk(int x, int z) {}
-    private record Box(int minX, int minZ, int maxX, int maxZ) {
+    record Box(int minX, int minZ, int maxX, int maxZ) {
         Box(Chunk first, Chunk last) {
             this(Math.min(first.x, last.x), Math.min(first.z, last.z),
                     Math.max(first.x, last.x), Math.max(first.z, last.z));
@@ -76,6 +76,8 @@ final class MapCanvas extends JComponent {
     private Integer slice;
     private BlockBounds area;
     private boolean blockMode;
+    private boolean highQuality;
+    private Consumer<Box> generationSelection;
     private Consumer<List<Brush.Point>> brush;
     private final List<Brush.Point> brushPoints = new ArrayList<>();
     private long cachePixels;
@@ -168,6 +170,34 @@ final class MapCanvas extends JComponent {
         if (brushPoints.isEmpty() || !brushPoints.getLast().equals(position)) {
             brushPoints.add(position);
         }
+    }
+
+    void setHighQuality(boolean enabled) {
+        highQuality = enabled;
+        repaint();
+    }
+
+    MapCanvas generationMap(Consumer<Box> selected, Consumer<String> coordinates) {
+        var copy = new MapCanvas(pool, workers, (count, text) -> coordinates.accept(text));
+        copy.dimension = dimension;
+        copy.regions = regions;
+        copy.textures = textures;
+        copy.centerX = centerX;
+        copy.centerZ = centerZ;
+        copy.zoom = zoom;
+        copy.highQuality = highQuality;
+        copy.generationSelection = selected;
+        return copy;
+    }
+
+    int missingCount(BlockBounds bounds) {
+        int count = 0;
+        for (var entry : bounds.chunks().entrySet()) {
+            World.Region region = regions.get(entry.getKey());
+            if (region != null) entry.getValue().andNot(region.slots());
+            count += entry.getValue().cardinality();
+        }
+        return count;
     }
 
     void setBlockMode(boolean blockMode) {
@@ -360,7 +390,9 @@ final class MapCanvas extends JComponent {
             brush.accept(points);
         }
         if (anchor != null && SwingUtilities.isLeftMouseButton(event)) {
-            if (blockMode) {
+            if (generationSelection != null) {
+                generationSelection.accept(new Box(anchor, chunk(event.getPoint())));
+            } else if (blockMode) {
                 try {
                     area = areaFromMouse(selectFrom, event.getPoint());
                 } catch (IllegalArgumentException e) {
@@ -487,7 +519,7 @@ final class MapCanvas extends JComponent {
             g.setColor(BACKGROUND);
             g.fillRect(0, 0, getWidth(), getHeight());
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-            if (regions.isEmpty()) {
+            if (regions.isEmpty() && generationSelection == null) {
                 String title = dimension == null ? "Open a Minecraft Java Edition world" : "No saved chunks in this dimension";
                 g.setColor(new Color(176, 192, 200));
                 g.drawString(title, (getWidth() - g.getFontMetrics().stringWidth(title)) / 2, getHeight() / 2);
@@ -497,8 +529,10 @@ final class MapCanvas extends JComponent {
             Box viewport = new Box(chunk(new Point()), chunk(new Point(getWidth(), getHeight())));
             List<Position> visible = visibleRegions(viewport);
             List<Tile> wanted = new ArrayList<>();
+            // Keep the complete visible overview within the pixel cache for large saves.
+            int overviewDetail = !highQuality ? 1 : visible.size() > 600 ? 2 : 4;
             for (Position position : visible) {
-                Tile overview = new Tile(position, -1, -1, 1);
+                Tile overview = new Tile(position, -1, -1, overviewDetail);
                 BufferedImage image = images.get(overview);
                 draw(g, overview, image == null ? regions.get(position).preview() : image);
                 if (zoom < 0.34) {
@@ -563,7 +597,8 @@ final class MapCanvas extends JComponent {
 
     private void request(List<Tile> wanted) {
         wanted.sort(Comparator.comparingDouble(this::distanceToCenter));
-        for (int i = 0; i < Math.min(DETAIL_LIMIT, wanted.size()) && activeJobs < workers; i++) {
+        int limit = zoom < 0.34 ? 2048 : DETAIL_LIMIT;
+        for (int i = 0; i < Math.min(limit, wanted.size()) && activeJobs < workers; i++) {
             Tile tile = wanted.get(i);
             if (images.containsKey(tile) || !pending.add(tile)) {
                 continue;
@@ -601,12 +636,15 @@ final class MapCanvas extends JComponent {
     private void draw(Graphics2D g, Tile tile, BufferedImage image) {
         int left = screenX(tile.blockX());
         int top = screenZ(tile.blockZ());
+        if (highQuality && zoom < 1) {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        }
         g.drawImage(image, left, top,
                 screenX(tile.blockX() + tile.blocks()) - left, screenZ(tile.blockZ() + tile.blocks()) - top, null);
     }
 
     private void paintGrid(Graphics2D g, Box visible) {
-        g.setColor(GRID);
+        g.setColor(generationSelection == null ? GRID : new Color(160, 190, 195, 65));
         for (int x = visible.minX; x <= visible.maxX; x++) {
             int screen = screenX((double) x * CHUNK_BLOCKS);
             g.drawLine(screen, 0, screen, getHeight());
@@ -686,12 +724,18 @@ final class MapCanvas extends JComponent {
 
     private static BufferedImage render(Tile tile, World.Dimension dimension, BitSet slots,
                                         MinecraftTextures textures, int ceiling) {
-        int size = tile.overview() ? RegionFile.WIDTH : TILE_BLOCKS * tile.detail;
+        int size = tile.overview() ? RegionFile.WIDTH * tile.detail : TILE_BLOCKS * tile.detail;
         BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
         int chunkPixels = CHUNK_BLOCKS * tile.detail;
         try (var file = new RegionFile(dimension.terrain(tile.position), tile.position)) {
             if (tile.overview()) {
-                paintOverview(image, slots, file, textures, ceiling);
+                if (tile.detail == 1) {
+                    paintOverview(image, slots, file, textures, ceiling);
+                } else {
+                    for (int slot = slots.nextSetBit(0); slot >= 0; slot = slots.nextSetBit(slot + 1)) {
+                        paintDetailedChunk(image, slot, surface(file, slot, textures, ceiling, 1));
+                    }
+                }
             } else {
                 for (int z = 0; z < TILE_CHUNKS; z++) {
                     for (int x = 0; x < TILE_CHUNKS; x++) {
@@ -712,6 +756,19 @@ final class MapCanvas extends JComponent {
         return image;
     }
 
+    // Average small block squares independently instead of sharing a sample across 16 chunks.
+    static void paintDetailedChunk(BufferedImage image, int slot, int[] pixels) {
+        int detail = image.getWidth() / RegionFile.WIDTH;
+        int step = CHUNK_BLOCKS / detail;
+        int left = (slot % RegionFile.WIDTH) * detail;
+        int top = (slot / RegionFile.WIDTH) * detail;
+        for (int z = 0; z < detail; z++) {
+            for (int x = 0; x < detail; x++) {
+                image.setRGB(left + x, top + z, average(pixels, (z * CHUNK_BLOCKS + x) * step, step));
+            }
+        }
+    }
+
     private static void paintOverview(BufferedImage image, BitSet slots, RegionFile file, MinecraftTextures textures, int ceiling) {
         final int step = 4;
         for (int z = 0; z < RegionFile.WIDTH; z += step) {
@@ -722,7 +779,7 @@ final class MapCanvas extends JComponent {
                         int slot = (z + dz) * RegionFile.WIDTH + x + dx;
                         if (slots.get(slot)) {
                             if (color == null) {
-                                color = average(surface(file, slot, textures, ceiling, 1));
+                                color = average(surface(file, slot, textures, ceiling, 1), 0, CHUNK_BLOCKS);
                             }
                             image.setRGB(x + dx, z + dz, color);
                         }
@@ -742,12 +799,13 @@ final class MapCanvas extends JComponent {
         }
     }
 
-    private static int average(int[] pixels) {
+    private static int average(int[] pixels, int start, int width) {
         int count = 0;
         int red = 0;
         int green = 0;
         int blue = 0;
-        for (int color : pixels) {
+        for (int i = 0; i < width * width; i++) {
+            int color = pixels[start + (i / width) * CHUNK_BLOCKS + i % width];
             if (color != 0) {
                 red += color >>> 16 & 255;
                 green += color >>> 8 & 255;

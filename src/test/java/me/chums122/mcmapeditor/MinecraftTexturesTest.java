@@ -19,6 +19,25 @@ class MinecraftTexturesTest {
     @TempDir Path root;
 
     @Test
+    void tintsGrayscaleWaterInBothMapAndTextureViews() throws Exception {
+        Path client = root.resolve("water.jar");
+        var image = new BufferedImage(16, 32, BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        graphics.setColor(java.awt.Color.WHITE);
+        graphics.fillRect(0, 0, 16, 16);
+        graphics.dispose();
+        try (var jar = new JarOutputStream(Files.newOutputStream(client))) {
+            put(jar, "blockstates/water.json", "{}".getBytes(StandardCharsets.UTF_8));
+            var png = new ByteArrayOutputStream();
+            ImageIO.write(image, "png", png);
+            put(jar, "textures/block/water_still.png", png.toByteArray());
+        }
+        var water = MinecraftTextures.load(client).get("minecraft:water");
+        assertEquals(0xff488bea, water.color());
+        assertEquals(water.color(), water.pixels()[0]);
+    }
+
+    @Test
     void resolvesTheTopFaceThroughItsParentAndSamplesTheClientPng() throws Exception {
         Path client = root.resolve("client.jar");
         var image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);

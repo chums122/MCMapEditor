@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 final class EditBackup implements AutoCloseable {
     private final Path directory;
@@ -18,17 +19,37 @@ final class EditBackup implements AutoCloseable {
         this.directory = directory;
     }
 
+    record Applied(EditBackup backup, long count) {}
+
+    static Applied apply(Path world, Collection<Path> paths, Callable<Long> operation) throws Exception {
+        EditBackup backup = capture(world, paths);
+        try {
+            return new Applied(backup, operation.call());
+        } catch (Exception error) {
+            try {
+                backup.restore();
+                backup.discard();
+            } catch (IOException restore) {
+                restore.addSuppressed(error);
+                throw restore;
+            }
+            throw error;
+        }
+    }
+
     static EditBackup capture(Path world, Collection<Path> files) throws IOException {
         world = world.toRealPath();
         var backup = new EditBackup(Files.createTempDirectory(world, ".mcmapeditor-undo-"));
         try {
             for (Path path : files) {
                 Path original = path.toAbsolutePath().normalize();
-                if (!original.startsWith(world)) {
-                    Path parent = original.getParent();
-                    if (parent != null && Files.isDirectory(parent)) {
-                        original = parent.toRealPath().resolve(original.getFileName());
-                    }
+                // A linked directory can escape the save even when the lexical path is inside it.
+                Path parent = original.getParent();
+                while (parent != null && Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
+                    parent = parent.getParent();
+                }
+                if (parent != null) {
+                    original = parent.toRealPath().resolve(parent.relativize(original));
                 }
                 if (!original.startsWith(world)) {
                     throw new IOException("Edit path is outside the world: " + path);

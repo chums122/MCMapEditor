@@ -90,7 +90,7 @@ final class EditorTools {
             app.updateHelp();
         });
 
-        item(chunk, "Generate Flat Chunks…", this::hasWorld, this::generateFlat);
+        item(chunk, "Generate Chunks…", this::hasWorld, this::generateChunks);
         item(chunk, "Invert Selection", this::hasWorld, () -> app.map.replaceSelection(app.map.inverseSelection()));
         item(chunk, "Prune Outside Selection…", this::hasChunks, () ->
                 app.deleteChunks(app.map.inverseSelection(), true, World.CHUNK_STORES));
@@ -106,6 +106,9 @@ final class EditorTools {
             update(true);
         });
         view.addSeparator();
+        var quality = new javax.swing.JCheckBoxMenuItem("High-Quality Overview");
+        quality.addActionListener(e -> app.map.setHighQuality(quality.isSelected()));
+        view.add(quality);
         item(view, "Choose Minecraft Client JAR…", () -> true, this::chooseTextures);
         item(view, "Use Installed Version Automatically", this::hasWorld, this::autoTextures);
         item(view, "Texture Source…", () -> true, this::textureSource);
@@ -187,29 +190,24 @@ final class EditorTools {
         return target;
     }
 
-    private void generateFlat() {
-        BlockBounds area = app.map.area();
-        int x = area == null ? app.map.centerBlockX() : area.minX();
-        int z = area == null ? app.map.centerBlockZ() : area.minZ();
-        String[] fields = form("Generate Flat Chunks",
-                "Fill missing chunks that touch this rectangle. Existing chunks stay intact.",
-                new String[]{"Min X", "Min Z", "Max X", "Max Z", "Surface Y", "Block"},
-                new String[]{Integer.toString(x), Integer.toString(z),
-                        Integer.toString(area == null ? x : area.maxX()), Integer.toString(area == null ? z : area.maxZ()),
-                        Integer.toString(defaultY()), "minecraft:stone"});
-        if (fields == null) {
-            return;
-        }
-        int y = vertical(fields[4]);
-        var bounds = new BlockBounds(horizontal(fields[0]), y, horizontal(fields[1]),
-                horizontal(fields[2]), y, horizontal(fields[3]));
-        BlockState material = replacement(fields[5]);
+    private void generateChunks() {
         World.Dimension dimension = app.dimension;
         Path root = app.world.root;
-        app.mutate("Generating flat chunks…", () -> World.paths(dimension, bounds.chunks(), List.of("region"), true),
-                app.map.copySelection(), () -> FlatChunks.generate(dimension, bounds, material,
-                        WorldLocations.dataVersion(root), app.pool),
-                count -> count + (count == 1 ? " flat chunk generated" : " flat chunks generated"));
+        app.work("Finding installed Minecraft versions…", () -> ChunkGenerationDialog.load(root), options -> {
+            var request = new ChunkGenerationDialog(app.map).show(app, options);
+            if (request == null) {
+                app.message.setText("Generation cancelled");
+                return;
+            }
+            var bounds = request.area();
+            app.mutate(request.flat() != null ? "Generating Superflat chunks…" : "Generating with Minecraft " + request.installation() + "…",
+                    app.map.copySelection(), () -> request.flat() != null
+                            ? EditBackup.apply(root, World.paths(dimension, bounds.chunks(), List.of("region"), true),
+                                    () -> FlatChunks.generate(dimension, bounds, request.flat(), options.version(), app.pool))
+                            : MinecraftGenerator.generate(root, dimension, bounds, request.installation(), options.version(),
+                                    request.preset(), request.seed(), request.structures(), app.pool),
+                    count -> count + (count == 1 ? " chunk generated" : " chunks generated"));
+        }, app::showFailure);
     }
 
     private void paintBrush() {

@@ -88,6 +88,13 @@ final class MinecraftTextures {
                     String name = entry.substring("assets/minecraft/blockstates/".length(), entry.length() - 5);
                     String id = "minecraft:" + name;
                     int base = BlockColors.of(id);
+                    if (name.equals("water") || name.equals("bubble_column") || name.equals("kelp")
+                            || name.equals("kelp_plant") || name.equals("seagrass") || name.equals("tall_seagrass")) {
+                        // The client supplies grayscale water frames and applies the biome tint at runtime.
+                        var water = loader.swatch("minecraft:block/water_still", base, 0x488bea);
+                        blocks.put(id, water == null ? new Swatch(base, null) : water);
+                        continue;
+                    }
                     String model = findModel(loader.json(entry));
                     String texture = loader.topTexture(model);
                     var swatch = loader.swatch(texture, base, tint(name));
