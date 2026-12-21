@@ -269,6 +269,12 @@ final class RegionFile implements AutoCloseable {
             }
         }
 
+        void commit(EditBackup backup) throws IOException {
+            backup.include(destination);
+            for (Path sidecar : sidecars.keySet()) backup.include(sidecar);
+            commit();
+        }
+
         void commit() throws IOException {
             output.seek(0);
             output.write(header.array());

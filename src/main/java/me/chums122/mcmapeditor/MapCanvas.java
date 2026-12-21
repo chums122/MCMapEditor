@@ -77,7 +77,8 @@ final class MapCanvas extends JComponent {
     private BlockBounds area;
     private boolean blockMode;
     private boolean highQuality;
-    private Consumer<Box> generationSelection;
+    private Consumer<ChunkGeneration.Area> generationChanged;
+    private ChunkGeneration.Selection generationSelection = new ChunkGeneration.Selection(List.of());
     private Consumer<List<Brush.Point>> brush;
     private final List<Brush.Point> brushPoints = new ArrayList<>();
     private long cachePixels;
@@ -177,7 +178,7 @@ final class MapCanvas extends JComponent {
         repaint();
     }
 
-    MapCanvas generationMap(Consumer<Box> selected, Consumer<String> coordinates) {
+    MapCanvas generationMap(Consumer<ChunkGeneration.Area> selected, Consumer<String> coordinates) {
         var copy = new MapCanvas(pool, workers, (count, text) -> coordinates.accept(text));
         copy.dimension = dimension;
         copy.regions = regions;
@@ -186,18 +187,31 @@ final class MapCanvas extends JComponent {
         copy.centerZ = centerZ;
         copy.zoom = zoom;
         copy.highQuality = highQuality;
-        copy.generationSelection = selected;
+        copy.generationChanged = selected;
         return copy;
     }
 
-    int missingCount(BlockBounds bounds) {
-        int count = 0;
-        for (var entry : bounds.chunks().entrySet()) {
-            World.Region region = regions.get(entry.getKey());
-            if (region != null) entry.getValue().andNot(region.slots());
-            count += entry.getValue().cardinality();
+    ChunkGeneration.Selection generationSelection() {
+        return generationSelection;
+    }
+
+    long missingCount() {
+        long missing = generationSelection.count();
+        for (var area : generationSelection.areas()) {
+            for (var position : visibleRegions(new Box(area.minX(), area.minZ(), area.maxX(), area.maxZ()))) {
+                var slots = area.slots(position);
+                slots.and(regions.get(position).slots());
+                missing -= slots.cardinality();
+            }
         }
-        return count;
+        return missing;
+    }
+
+    void editGeneration(ChunkGeneration.Area rectangle, boolean remove, boolean toggle) {
+        generationSelection = rectangle == null ? new ChunkGeneration.Selection(List.of())
+                : generationSelection.edit(rectangle, remove, toggle);
+        generationChanged.accept(rectangle);
+        repaint();
     }
 
     void setBlockMode(boolean blockMode) {
@@ -390,8 +404,14 @@ final class MapCanvas extends JComponent {
             brush.accept(points);
         }
         if (anchor != null && SwingUtilities.isLeftMouseButton(event)) {
-            if (generationSelection != null) {
-                generationSelection.accept(new Box(anchor, chunk(event.getPoint())));
+            if (generationChanged != null) {
+                Box box = new Box(anchor, dragged ? chunk(event.getPoint()) : anchor);
+                try {
+                    editGeneration(new ChunkGeneration.Area(box.minX, box.minZ, box.maxX, box.maxZ),
+                            event.isShiftDown(), !dragged);
+                } catch (IllegalArgumentException e) {
+                    javax.swing.JOptionPane.showMessageDialog(this, e.getMessage());
+                }
             } else if (blockMode) {
                 try {
                     area = areaFromMouse(selectFrom, event.getPoint());
@@ -519,7 +539,7 @@ final class MapCanvas extends JComponent {
             g.setColor(BACKGROUND);
             g.fillRect(0, 0, getWidth(), getHeight());
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-            if (regions.isEmpty() && generationSelection == null) {
+            if (regions.isEmpty() && generationChanged == null) {
                 String title = dimension == null ? "Open a Minecraft Java Edition world" : "No saved chunks in this dimension";
                 g.setColor(new Color(176, 192, 200));
                 g.drawString(title, (getWidth() - g.getFontMetrics().stringWidth(title)) / 2, getHeight() / 2);
@@ -644,7 +664,7 @@ final class MapCanvas extends JComponent {
     }
 
     private void paintGrid(Graphics2D g, Box visible) {
-        g.setColor(generationSelection == null ? GRID : new Color(160, 190, 195, 65));
+        g.setColor(generationChanged == null ? GRID : new Color(160, 190, 195, 65));
         for (int x = visible.minX; x <= visible.maxX; x++) {
             int screen = screenX((double) x * CHUNK_BLOCKS);
             g.drawLine(screen, 0, screen, getHeight());
@@ -680,6 +700,9 @@ final class MapCanvas extends JComponent {
                         screenX(point.x() + 0.5), screenZ(point.z() + 0.5));
                 previous = point;
             }
+        }
+        for (var selected : generationSelection.areas()) {
+            paintBox(g, new Box(selected.minX(), selected.minZ(), selected.maxX(), selected.maxZ()), zoom >= 0.7);
         }
         if (area != null) {
             paintArea(g, area.minX(), area.minZ(), area.maxX() + 1, area.maxZ() + 1);

@@ -50,19 +50,98 @@ class ChunkGenerationTest {
             var source = new MapCanvas(pool, 1, (count, text) -> {});
             source.show(new World.Dimension("minecraft:overworld", root),
                     new World.Index(Map.of(), List.of()), true, Map.of());
-            var result = new AtomicReference<MapCanvas.Box>();
+            var result = new AtomicReference<ChunkGeneration.Area>();
             var map = source.generationMap(result::set, text -> {});
             map.setSize(240, 240);
             map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_PRESSED, 0, 0, 119, 119, 1, false, MouseEvent.BUTTON1));
             map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_DRAGGED, 0, 0, 133, 121, 1, false, MouseEvent.BUTTON1));
             map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_RELEASED, 0, 0, 133, 121, 1, false, MouseEvent.BUTTON1));
-            assertEquals(new MapCanvas.Box(-1, -1, 1, 0), result.get());
-            assertEquals(6, map.missingCount(new BlockBounds(-16, 0, -16, 31, 0, 15)));
-            // Oversized drags must reach the dialog so it can invalidate the previous selection.
-            map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_PRESSED, 0, 0, 120, 120, 1, false, MouseEvent.BUTTON1));
-            map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_RELEASED, 0, 0, 2520, 2520, 1, false, MouseEvent.BUTTON1));
-            assertEquals(new MapCanvas.Box(0, 0, 200, 200), result.get());
+            assertEquals(new ChunkGeneration.Area(-1, -1, 1, 0), result.get());
+            assertEquals(6, map.missingCount());
+            drag(map, 120, 120, 2520, 2520, false);
+            assertEquals(40405, map.missingCount());
+            drag(map, 120, 120, 2520, 2520, false);
+            assertEquals(40405, map.missingCount());
+            drag(map, 120, 120, 2520, 2520, true);
+            assertEquals(4, map.missingCount());
+            drag(map, 200, 200, 200, 200, false);
+            assertEquals(5, map.missingCount());
+            drag(map, 200, 200, 200, 200, false);
+            assertEquals(4, map.missingCount());
             assertNull(source.area());
+        }
+    }
+
+    private static void drag(MapCanvas map, int x, int z, int endX, int endZ, boolean remove) {
+        int modifiers = remove ? MouseEvent.SHIFT_DOWN_MASK : 0;
+        map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_PRESSED, 0, modifiers, x, z, 1, false, MouseEvent.BUTTON1));
+        map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_DRAGGED, 0, modifiers, endX, endZ, 1, false, MouseEvent.BUTTON1));
+        map.dispatchEvent(new MouseEvent(map, MouseEvent.MOUSE_RELEASED, 0, modifiers, endX, endZ, 1, false, MouseEvent.BUTTON1));
+    }
+
+    @Test
+    void largeSelectionCountsExistingSlotsWithoutExpandingTheWholeWorld() {
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var source = new MapCanvas(pool, 1, (count, text) -> {});
+            var existing = new java.util.BitSet();
+            existing.set(0);
+            existing.set(31);
+            source.show(new World.Dimension("minecraft:overworld", root),
+                    new World.Index(Map.of(new RegionFile.Position(0, 0), new World.Region(existing)), List.of()),
+                    true, Map.of());
+            var map = source.generationMap(area -> {}, text -> {});
+            map.editGeneration(new ChunkGeneration.Area(-50000, -50000, 49999, 49999), false, false);
+            assertEquals(10_000_000_000L, map.generationSelection().count());
+            assertEquals(9_999_999_998L, map.missingCount());
+            map.editGeneration(new ChunkGeneration.Area(0, 0, 9, 9), true, false);
+            assertEquals(9_999_999_899L, map.missingCount());
+            map.editGeneration(null, false, false);
+            assertEquals(0, map.missingCount());
+        }
+    }
+
+    @Test
+    void generatesMultipleBatchesWithHolesAndOneUndo() throws Exception {
+        var dimension = new World.Dimension("minecraft:overworld", root);
+        Files.createDirectory(root.resolve("region"));
+        var selection = new ChunkGeneration.Selection(List.of(new ChunkGeneration.Area(-512, -1, 511, 1)))
+                .edit(new ChunkGeneration.Area(-5, 0, 5, 0), true, false)
+                .edit(new ChunkGeneration.Area(702, 40, 702, 40), false, false);
+        var progress = new ChunkGeneration.Progress();
+        try (var pool = Executors.newFixedThreadPool(4)) {
+            var result = FlatChunks.generate(root, dimension, selection, WorldGeneration.CLASSIC, 5023, pool, progress);
+            try (var backup = result.backup()) {
+                assertEquals(3062, result.count());
+                assertEquals(result.count(), progress.completed);
+                var origin = dimension.terrain(new RegionFile.Position(0, 0));
+                assertFalse(RegionFile.readSlots(origin).get(0));
+                assertTrue(RegionFile.readSlots(origin).get(6));
+                assertTrue(Files.exists(dimension.terrain(new RegionFile.Position(21, 1))));
+                assertEquals(65, backup.files().size());
+                backup.restore();
+                try (var files = Files.list(root.resolve("region"))) {
+                    assertEquals(0, files.count());
+                }
+            }
+        }
+    }
+
+    @Test
+    void cancellationRestoresPreviouslyCommittedBatches() throws Exception {
+        var dimension = new World.Dimension("minecraft:overworld", root);
+        Files.createDirectory(root.resolve("region"));
+        var selection = new ChunkGeneration.Selection(List.of(new ChunkGeneration.Area(0, 0, 100, 0)));
+        var progress = new ChunkGeneration.Progress();
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            assertThrows(java.io.IOException.class, () -> ChunkGeneration.run(root, dimension, selection, progress, 1,
+                    (missing, backup) -> {
+                        long count = ChunkGeneration.write(dimension, missing, pool, backup, progress,
+                                pos -> new Nbt.Root("", new Nbt.Compound()));
+                        progress.cancelled = true;
+                        return count;
+                    }));
+            assertEquals(32, progress.completed);
+            assertFalse(Files.exists(dimension.terrain(new RegionFile.Position(0, 0))));
         }
     }
 

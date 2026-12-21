@@ -36,13 +36,14 @@ class MinecraftGeneratorTest {
         var dimension = new World.Dimension("minecraft:overworld", root);
         Files.createDirectory(root.resolve("region"));
         var area = new BlockBounds(-1, 0, 0, 0, 0, 0);
-        var pending = ChunkGeneration.missing(dimension, area);
+        var pending = area.chunks();
         try (var pool = Executors.newFixedThreadPool(2)) {
             FlatChunks.generate(dimension, new BlockBounds(-1, 0, 0, -1, 0, 0), WorldGeneration.CLASSIC, 5023, pool);
             var existing = dimension.terrain(new RegionFile.Position(-1, 0));
             byte[] before = Files.readAllBytes(existing);
-            var imported = ChunkGeneration.importGenerated(root, dimension, pending, pool,
-                    chunk -> new Nbt.Root("", Nbt.compound(Map.of("xPos", chunk.x(), "zPos", chunk.z()))));
+            var imported = EditBackup.apply(root, List.of(), backup ->
+                    ChunkGeneration.write(dimension, pending, pool, backup, new ChunkGeneration.Progress(),
+                            chunk -> new Nbt.Root("", Nbt.compound(Map.of("xPos", chunk.x(), "zPos", chunk.z())))));
             try (var backup = imported.backup()) {
                 assertEquals(1, imported.count());
                 assertFalse(backup.files().contains(existing.toRealPath()));
@@ -62,14 +63,14 @@ class MinecraftGeneratorTest {
             for (var install : versions) {
                 var dimension = new World.Dimension("minecraft:overworld", root.resolve(install.name()));
                 Files.createDirectories(dimension.path().resolve("region"));
-                var area = new BlockBounds(-1, 0, 80, 64, 0, 160);
+                var area = new ChunkGeneration.Selection(List.of(new ChunkGeneration.Area(-1, 5, 4, 10)));
                 var generated = MinecraftGenerator.generate(root, dimension, area, install, 5023,
-                        WorldGeneration.NoisePreset.NORMAL, 7L, true, pool);
+                        WorldGeneration.NoisePreset.NORMAL, 7L, true, pool, new ChunkGeneration.Progress());
                 try (var backup = generated.backup()) {
                     assertEquals(36, generated.count());
                     assertEquals("minecraft:bedrock", BlockTools.inspect(dimension, -1, -64, 80).state().id());
                     var skipped = MinecraftGenerator.generate(root, dimension, area, install, 5023,
-                            WorldGeneration.NoisePreset.AMPLIFIED, 99L, false, pool);
+                            WorldGeneration.NoisePreset.AMPLIFIED, 99L, false, pool, new ChunkGeneration.Progress());
                     try (var empty = skipped.backup()) {
                         assertEquals(0, skipped.count());
                         assertTrue(empty.files().isEmpty());

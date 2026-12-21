@@ -47,7 +47,9 @@ Block writes require fully generated chunks from 1.21.5 or newer. Open an older 
 
 **World → Generation Settings** controls future terrain. Switch a vanilla Overworld between Normal, Large Biomes, Amplified, and Superflat. Superflat lets you choose a biome, lakes, biome features, and layers. You can also edit the seed, structures, and bonus chest. Custom generators retain their terrain configuration. Changes can leave visible borders beside existing terrain.
 
-**Chunk → Generate Chunks** opens a separate map. Drag over empty space or enter inclusive chunk coordinates. A block selection on the main map provides the initial rectangle. The preview counts missing and existing chunks. Generate fills only missing chunks, up to 1,024 per rectangle, and leaves the world's generation settings unchanged. Use **Edit → Undo Last Edit** to revert the operation.
+**Chunk → Generate Chunks** opens a separate map. A block selection on the main map provides the initial rectangle. Click to toggle a chunk, drag to add rectangles, and Shift-drag to remove chunks. You can also enter inclusive chunk coordinates and choose **Add** or **Remove**. Overlapping selections count once. Use **Clear all** to start over.
+
+Generation fills only missing chunks and leaves the world's generation settings unchanged. Large selections run in batches with no fixed chunk-count limit. Allow enough disk space for terrain, temporary files and undo data. The progress window lets you cancel and roll back the entire job. After completion, **Edit → Undo Last Edit** reverts all batches together.
 
 - **Superflat** places exactly the listed layers, starting at Y −64 in the Overworld and Y 0 in the Nether and End. Enter one height and block ID per line, bottom to top. Area generation places blocks and biome data only. For example, this puts the grass surface at Y 63 in the Overworld.
 

@@ -22,9 +22,17 @@ final class EditBackup implements AutoCloseable {
     record Applied(EditBackup backup, long count) {}
 
     static Applied apply(Path world, Collection<Path> paths, Callable<Long> operation) throws Exception {
+        return apply(world, paths, backup -> operation.call());
+    }
+
+    interface Operation {
+        long run(EditBackup backup) throws Exception;
+    }
+
+    static Applied apply(Path world, Collection<Path> paths, Operation operation) throws Exception {
         EditBackup backup = capture(world, paths);
         try {
-            return new Applied(backup, operation.call());
+            return new Applied(backup, operation.run(backup));
         } catch (Exception error) {
             try {
                 backup.restore();
@@ -41,31 +49,7 @@ final class EditBackup implements AutoCloseable {
         world = world.toRealPath();
         var backup = new EditBackup(Files.createTempDirectory(world, ".mcmapeditor-undo-"));
         try {
-            for (Path path : files) {
-                Path original = path.toAbsolutePath().normalize();
-                // A linked directory can escape the save even when the lexical path is inside it.
-                Path parent = original.getParent();
-                while (parent != null && Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
-                    parent = parent.getParent();
-                }
-                if (parent != null) {
-                    original = parent.toRealPath().resolve(parent.relativize(original));
-                }
-                if (!original.startsWith(world)) {
-                    throw new IOException("Edit path is outside the world: " + path);
-                }
-                if (Files.notExists(original, LinkOption.NOFOLLOW_LINKS)) {
-                    backup.originals.put(original, null);
-                    continue;
-                }
-                if (!Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("Cannot edit non-regular file " + original);
-                }
-                Path copy = backup.directory.resolve(world.relativize(original));
-                Files.createDirectories(copy.getParent());
-                snapshot(original, copy);
-                backup.originals.put(original, copy);
-            }
+            for (Path path : files) backup.include(path);
             return backup;
         } catch (IOException | RuntimeException error) {
             try {
@@ -75,6 +59,35 @@ final class EditBackup implements AutoCloseable {
             }
             throw error;
         }
+    }
+
+    // Large edits extend a single undo record just before each region is committed.
+    synchronized void include(Path path) throws IOException {
+        Path world = directory.getParent();
+        Path original = path.toAbsolutePath().normalize();
+        // A linked directory can escape the save even when the lexical path is inside it.
+        Path parent = original.getParent();
+        while (parent != null && Files.notExists(parent, LinkOption.NOFOLLOW_LINKS)) {
+            parent = parent.getParent();
+        }
+        if (parent != null) {
+            original = parent.toRealPath().resolve(parent.relativize(original));
+        }
+        if (!original.startsWith(world)) {
+            throw new IOException("Edit path is outside the world: " + path);
+        }
+        if (originals.containsKey(original)) return;
+        if (Files.notExists(original, LinkOption.NOFOLLOW_LINKS)) {
+            originals.put(original, null);
+            return;
+        }
+        if (!Files.isRegularFile(original, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Cannot edit non-regular file " + original);
+        }
+        Path copy = directory.resolve(world.relativize(original));
+        Files.createDirectories(copy.getParent());
+        snapshot(original, copy);
+        originals.put(original, copy);
     }
 
     private static void snapshot(Path original, Path copy) throws IOException {

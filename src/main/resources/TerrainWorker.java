@@ -96,7 +96,10 @@ class TerrainWorker {
             var chunk = level.getChunk(Integer.parseInt(coords[0]), Integer.parseInt(coords[1]));
             NbtIo.writeCompressed(SerializableChunkData.copyOf(level, chunk).write(), Path.of(line + ".nbt"));
             // Expire temporary chunk tickets on long runs without ticking blocks or mobs.
-            if (++exported % 32 == 0) level.getChunkSource().tick(() -> true, false);
+            if (++exported % 32 == 0) {
+                Files.writeString(Path.of("progress.txt"), Integer.toString(exported));
+                level.getChunkSource().tick(() -> true, false);
+            }
         }
     }
 }

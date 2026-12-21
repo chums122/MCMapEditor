@@ -1,6 +1,7 @@
 package me.chums122.mcmapeditor;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -10,7 +11,7 @@ final class FlatChunks {
     private record Height(int bottom, int top, String biome) {}
 
     static long generate(World.Dimension dimension, BlockBounds area, BlockState material, int dataVersion,
-                         ExecutorService pool) throws IOException, InterruptedException {
+                         ExecutorService pool) throws Exception {
         int bottom = dimension.id().equals("minecraft:overworld") ? -64 : 0;
         if (area.minY() != area.maxY() || area.minY() < bottom || material.isAir()) {
             throw new IOException("Choose a valid surface and solid material.");
@@ -21,7 +22,16 @@ final class FlatChunks {
     }
 
     static long generate(World.Dimension dimension, BlockBounds area, WorldGeneration.Flat flat, int dataVersion,
-                         ExecutorService pool) throws IOException, InterruptedException {
+                         ExecutorService pool) throws Exception {
+        var selection = new ChunkGeneration.Selection(List.of(new ChunkGeneration.Area(area)));
+        var result = generate(dimension.path(), dimension, selection, flat, dataVersion, pool, new ChunkGeneration.Progress());
+        result.backup().discard();
+        return result.count();
+    }
+
+    static EditBackup.Applied generate(Path world, World.Dimension dimension, ChunkGeneration.Selection selection,
+                                       WorldGeneration.Flat flat, int dataVersion, ExecutorService pool,
+                                       ChunkGeneration.Progress progress) throws Exception {
         Height height = switch (dimension.id()) {
             case "minecraft:overworld" -> new Height(-64, 319, flat.biome());
             case "minecraft:the_nether" -> new Height(0, 255, "minecraft:nether_wastes");
@@ -42,7 +52,7 @@ final class FlatChunks {
             throw new IOException("Enter at least one layer with a positive height.");
         }
         var sections = sections(height, column, dataVersion >= ChunkBlocks.MODERN_STATES);
-        return ChunkGeneration.write(dimension, ChunkGeneration.missing(dimension, area), pool, pos -> {
+        ChunkGeneration.Source source = pos -> {
             var chunk = Nbt.compound(Map.ofEntries(
                     Map.entry("DataVersion", dataVersion), Map.entry("xPos", pos.x()), Map.entry("zPos", pos.z()),
                     Map.entry("yPos", height.bottom >> 4), Map.entry("Status", "minecraft:full"),
@@ -51,7 +61,9 @@ final class FlatChunks {
                     Map.entry("block_entities", Nbt.compounds(List.of())),
                     Map.entry("structures", Nbt.compound(Map.of("starts", new Nbt.Compound(), "References", new Nbt.Compound())))));
             return new Nbt.Root("", chunk);
-        });
+        };
+        return ChunkGeneration.run(world, dimension, selection, progress, 16, (missing, backup) ->
+                ChunkGeneration.write(dimension, missing, pool, backup, progress, source));
     }
 
     private static List<Nbt.Compound> sections(Height height, List<BlockState> column, boolean modern) {

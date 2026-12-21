@@ -1,8 +1,6 @@
 package me.chums122.mcmapeditor;
 
 import javax.swing.*;
-import javax.swing.event.DocumentEvent;
-import javax.swing.event.DocumentListener;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
@@ -15,7 +13,7 @@ final class ChunkGenerationDialog {
     record Options(int version, WorldGeneration.Settings settings, WorldGeneration.Catalog catalog,
                    List<MinecraftGenerator.Installation> installations, String discoveryError) {}
 
-    record Request(BlockBounds area, WorldGeneration.Flat flat, MinecraftGenerator.Installation installation,
+    record Request(ChunkGeneration.Selection selection, WorldGeneration.Flat flat, MinecraftGenerator.Installation installation,
                    WorldGeneration.NoisePreset preset, long seed, boolean structures) {}
 
     private final JTextField[] bounds = {new JTextField(7), new JTextField(7), new JTextField(7), new JTextField(7)};
@@ -23,8 +21,7 @@ final class ChunkGenerationDialog {
     private final JLabel coordinates = new JLabel(" ");
     private final MapCanvas map;
     private final JButton generate = new JButton("Generate");
-    private BlockBounds area;
-    private boolean updating;
+    private long missing;
     private Request result;
 
     static Options load(Path root) throws IOException {
@@ -49,55 +46,37 @@ final class ChunkGenerationDialog {
 
     ChunkGenerationDialog(MapCanvas source) {
         map = source.generationMap(this::select, coordinates::setText);
-        for (var field : bounds) {
-            field.getDocument().addDocumentListener(new DocumentListener() {
-                public void insertUpdate(DocumentEvent e) { refresh(); }
-                public void removeUpdate(DocumentEvent e) { refresh(); }
-                public void changedUpdate(DocumentEvent e) { refresh(); }
-            });
-        }
-        var selected = source.area();
-        if (selected == null) {
-            int x = source.centerBlockX() >> 4, z = source.centerBlockZ() >> 4;
-            select(new MapCanvas.Box(x, z, x, z));
+        if (source.area() != null) {
+            map.editGeneration(new ChunkGeneration.Area(source.area()), false, false);
         } else {
-            select(new MapCanvas.Box(selected.minX() >> 4, selected.minZ() >> 4,
-                    selected.maxX() >> 4, selected.maxZ() >> 4));
+            int x = Math.clamp(source.centerBlockX() >> 4, -1_875_000, 1_874_999);
+            int z = Math.clamp(source.centerBlockZ() >> 4, -1_875_000, 1_874_999);
+            select(new ChunkGeneration.Area(x, z, x, z));
         }
     }
 
-    private void select(MapCanvas.Box selected) {
-        updating = true;
-        int[] values = {selected.minX(), selected.minZ(), selected.maxX(), selected.maxZ()};
-        for (int i = 0; i < values.length; i++) bounds[i].setText(Integer.toString(values[i]));
-        updating = false;
-        refresh();
+    private void select(ChunkGeneration.Area selected) {
+        if (selected != null) {
+            int[] values = {selected.minX(), selected.minZ(), selected.maxX(), selected.maxZ()};
+            for (int i = 0; i < values.length; i++) bounds[i].setText(Integer.toString(values[i]));
+        }
+        missing = map.missingCount();
+        long count = map.generationSelection().count();
+        summary.setText(String.format("%,d selected · %,d missing · %,d skipped", count, missing, count - missing));
+        generate.setEnabled(missing > 0);
     }
 
-    private int block(int index) {
-        return Math.multiplyExact(Integer.parseInt(bounds[index].getText().strip()), 16);
+    private int coordinate(int index) {
+        return Integer.parseInt(bounds[index].getText().strip());
     }
 
-    private void refresh() {
-        if (updating) return;
-        area = null;
-        generate.setEnabled(false);
+    private void editRectangle(boolean remove) {
         try {
-            int x = block(0), z = block(1), lastX = block(2), lastZ = block(3);
-            if (x <= lastX && z <= lastZ && ((lastX - (long) x) / 16 + 1) * ((lastZ - (long) z) / 16 + 1) > 1024) {
-                summary.setText("Select up to 1,024 chunks");
-                map.setArea(null);
-                return;
-            }
-            area = new BlockBounds(x, 0, z, lastX + 15, 0, lastZ + 15);
-            int count = ChunkGeneration.count(area);
-            int missing = map.missingCount(area);
-            summary.setText(missing + " missing · " + (count - missing) + " existing skipped");
-            generate.setEnabled(missing > 0);
-        } catch (IllegalArgumentException | ArithmeticException e) {
-            summary.setText("Enter a valid chunk rectangle");
+            map.editGeneration(new ChunkGeneration.Area(coordinate(0), coordinate(1), coordinate(2), coordinate(3)),
+                    remove, false);
+        } catch (IllegalArgumentException e) {
+            JOptionPane.showMessageDialog(map, "Enter valid min and max chunk coordinates.");
         }
-        map.setArea(area);
     }
 
     Request show(Main app, Options options) {
@@ -142,7 +121,20 @@ final class ChunkGenerationDialog {
         for (var field : bounds) fields.add(field);
         fields.setBorder(BorderFactory.createTitledBorder("Chunk coordinates · inclusive"));
         var controls = new JPanel(new BorderLayout(0, 8));
-        controls.add(fields, BorderLayout.NORTH);
+        var tools = new JPanel(new GridLayout(1, 3, 4, 0));
+        var add = new JButton("Add");
+        var remove = new JButton("Remove");
+        var clear = new JButton("Clear all");
+        add.addActionListener(e -> editRectangle(false));
+        remove.addActionListener(e -> editRectangle(true));
+        clear.addActionListener(e -> map.editGeneration(null, false, false));
+        tools.add(add);
+        tools.add(remove);
+        tools.add(clear);
+        var selection = new JPanel(new BorderLayout());
+        selection.add(fields, BorderLayout.CENTER);
+        selection.add(tools, BorderLayout.SOUTH);
+        controls.add(selection, BorderLayout.NORTH);
         var generator = new JPanel(new BorderLayout(0, 6));
         generator.add(mode, BorderLayout.NORTH);
         generator.add(cards, BorderLayout.CENTER);
@@ -153,7 +145,7 @@ final class ChunkGenerationDialog {
                 : "World generation settings stay unchanged."), BorderLayout.SOUTH);
 
         var preview = new JPanel(new BorderLayout(0, 6));
-        preview.add(new JLabel("Drag to select chunks · Right-drag to pan · Scroll to zoom"), BorderLayout.NORTH);
+        preview.add(new JLabel("Click to toggle · Drag to add · Shift-drag to remove · Right-drag to pan"), BorderLayout.NORTH);
         map.setPreferredSize(new Dimension(540, 420));
         preview.add(map, BorderLayout.CENTER);
         var status = new JPanel(new BorderLayout());
@@ -181,11 +173,18 @@ final class ChunkGenerationDialog {
                     long height = flat.layers().stream().mapToLong(WorldGeneration.Layer::height).sum();
                     if (height < 1 || height > max) throw new IllegalArgumentException("Use 1 to " + max + " blocks.");
                     if (!layers.confirmBlocks(dialog, flat)) return;
-                    result = new Request(area, flat, null, null, 0, false);
+                    result = new Request(map.generationSelection(), flat, null, null, 0, false);
                 } else {
-                    result = new Request(area, null, (MinecraftGenerator.Installation) versions.getSelectedItem(),
+                    result = new Request(map.generationSelection(), null, (MinecraftGenerator.Installation) versions.getSelectedItem(),
                             (WorldGeneration.NoisePreset) preset.getSelectedItem(),
                             WorldGeneration.parseSeed(seed.getText()), structures.isSelected());
+                }
+                if (missing > 32768 && JOptionPane.showConfirmDialog(dialog,
+                        String.format("Generate %,d missing chunks? At least %,.1f GiB of disk space is needed.\n"
+                                + "Terrain, temporary files and undo data can require more.", missing, missing / 262144.0),
+                        "Large generation", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+                    result = null;
+                    return;
                 }
                 dialog.dispose();
             } catch (IllegalArgumentException error) {

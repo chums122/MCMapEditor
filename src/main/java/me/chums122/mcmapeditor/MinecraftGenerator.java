@@ -9,7 +9,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -90,14 +92,23 @@ final class MinecraftGenerator {
         throw new IOException("Run the editor with JDK 25 or install Minecraft's Java 25 runtime.");
     }
 
-    static EditBackup.Applied generate(Path world, World.Dimension dimension, BlockBounds area, Installation install,
+    static EditBackup.Applied generate(Path world, World.Dimension dimension, ChunkGeneration.Selection selection, Installation install,
                                        int saveVersion, WorldGeneration.NoisePreset preset, long seed,
-                                       boolean structures, ExecutorService pool) throws Exception {
+                                       boolean structures, ExecutorService pool, ChunkGeneration.Progress progress) throws Exception {
         if (!dimension.id().equals("minecraft:overworld") || install.version > saveVersion) {
             throw new IOException("Select an Overworld and a Minecraft version no newer than the save.");
         }
-        var missing = ChunkGeneration.missing(dimension, area);
-        if (missing.isEmpty()) return EditBackup.apply(world, List.of(), () -> 0L);
+        var launcher = javaLauncher();
+        var libraries = classpath(install);
+        return ChunkGeneration.run(world, dimension, selection, progress, 4, (missing, backup) ->
+                generateBatch(dimension, missing, install, preset, seed, structures, pool, progress, backup, launcher, libraries));
+    }
+
+    private static long generateBatch(World.Dimension dimension, Map<RegionFile.Position, BitSet> missing,
+                                      Installation install, WorldGeneration.NoisePreset preset, long seed,
+                                      boolean structures, ExecutorService pool, ChunkGeneration.Progress progress,
+                                      EditBackup backup, Path launcher, String libraries) throws Exception {
+        progress.stage = "Starting Minecraft " + install + "…";
         var coords = new ArrayList<String>();
         missing.forEach((position, slots) -> slots.stream().forEach(slot ->
                 coords.add(ChunkGeneration.chunk(position, slot).coordinates())));
@@ -109,13 +120,28 @@ final class MinecraftGenerator {
                 Files.copy(source, scratch.resolve("TerrainWorker.java"));
             }
             Path log = scratch.resolve("worker.log");
-            Process process = new ProcessBuilder(javaLauncher().toString(), "-Xmx2G", "-XX:ActiveProcessorCount=4",
-                    "-Djava.awt.headless=true", "-cp", classpath(install), "TerrainWorker.java",
+            Process process = new ProcessBuilder(launcher.toString(), "-Xmx2G", "-XX:ActiveProcessorCount=4",
+                    "-Djava.awt.headless=true", "-cp", libraries, "TerrainWorker.java",
                     preset.name(), Long.toString(seed), Boolean.toString(structures))
                     .directory(scratch.toFile()).redirectErrorStream(true).redirectOutput(log.toFile()).start();
             try {
-                if (!process.waitFor(15, TimeUnit.MINUTES)) {
-                    throw new IOException("Minecraft generation timed out.");
+                // A large selection can run for hours. Time out only if the worker stops making progress.
+                long lastUpdate = System.nanoTime();
+                int exported = 0;
+                Path counter = scratch.resolve("progress.txt");
+                while (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    progress.check();
+                    if (Files.exists(counter)) {
+                        String value = Files.readString(counter).strip();
+                        if (!value.isEmpty() && Integer.parseInt(value) > exported) {
+                            exported = Integer.parseInt(value);
+                            lastUpdate = System.nanoTime();
+                            progress.stage = "Minecraft " + install + " · batch " + exported + " / " + coords.size();
+                        }
+                    }
+                    if (System.nanoTime() - lastUpdate > TimeUnit.MINUTES.toNanos(15)) {
+                        throw new IOException("Minecraft made no progress for 15 minutes.");
+                    }
                 }
                 if (process.exitValue() != 0) {
                     var lines = Files.readAllLines(log);
@@ -125,7 +151,7 @@ final class MinecraftGenerator {
             } finally {
                 if (process.isAlive()) process.destroyForcibly().waitFor();
             }
-            return ChunkGeneration.importGenerated(world, dimension, missing, pool, chunk ->
+            return ChunkGeneration.write(dimension, missing, pool, backup, progress, chunk ->
                     readGenerated(scratch.resolve(chunk.coordinates() + ".nbt"), chunk, install.version));
         } finally {
             try (var paths = Files.walk(scratch)) {

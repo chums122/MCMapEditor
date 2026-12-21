@@ -199,15 +199,54 @@ final class EditorTools {
                 app.message.setText("Generation cancelled");
                 return;
             }
-            var bounds = request.area();
-            app.mutate(request.flat() != null ? "Generating Superflat chunks…" : "Generating with Minecraft " + request.installation() + "…",
-                    app.map.copySelection(), () -> request.flat() != null
-                            ? EditBackup.apply(root, World.paths(dimension, bounds.chunks(), List.of("region"), true),
-                                    () -> FlatChunks.generate(dimension, bounds, request.flat(), options.version(), app.pool))
-                            : MinecraftGenerator.generate(root, dimension, bounds, request.installation(), options.version(),
-                                    request.preset(), request.seed(), request.structures(), app.pool),
-                    count -> count + (count == 1 ? " chunk generated" : " chunks generated"));
+            var progress = new ChunkGeneration.Progress();
+            var selection = request.selection();
+            var finish = showGenerationProgress(progress, selection.count());
+            app.mutate("Generating chunks…", app.map.copySelection(), () -> {
+                try {
+                    return request.flat() != null
+                            ? FlatChunks.generate(root, dimension, selection, request.flat(), options.version(), app.pool, progress)
+                            : MinecraftGenerator.generate(root, dimension, selection, request.installation(), options.version(),
+                                    request.preset(), request.seed(), request.structures(), app.pool, progress);
+                } finally {
+                    javax.swing.SwingUtilities.invokeLater(finish);
+                }
+            }, count -> count + (count == 1 ? " chunk generated" : " chunks generated"));
         }, app::showFailure);
+    }
+
+    private Runnable showGenerationProgress(ChunkGeneration.Progress progress, long total) {
+        var dialog = new javax.swing.JDialog(app.frame, "Generating Chunks", false);
+        dialog.setDefaultCloseOperation(javax.swing.WindowConstants.DO_NOTHING_ON_CLOSE);
+        var content = new JPanel(new BorderLayout(8, 10));
+        content.setBorder(javax.swing.BorderFactory.createEmptyBorder(14, 14, 14, 14));
+        var label = new JLabel(progress.stage);
+        var bar = new javax.swing.JProgressBar(0, 1000);
+        bar.setPreferredSize(new Dimension(370, 24));
+        bar.setStringPainted(true);
+        var cancel = new javax.swing.JButton("Cancel and undo generation");
+        cancel.addActionListener(e -> {
+            progress.cancelled = true;
+            cancel.setEnabled(false);
+        });
+        content.add(label, BorderLayout.NORTH);
+        content.add(bar, BorderLayout.CENTER);
+        content.add(cancel, BorderLayout.SOUTH);
+        var timer = new javax.swing.Timer(250, e -> {
+            long done = progress.completed;
+            label.setText(progress.cancelled ? "Cancelling and restoring regions…" : progress.stage);
+            bar.setValue((int) (1000 * done / total));
+            bar.setString(String.format("%,d / %,d chunks processed", done, total));
+        });
+        dialog.setContentPane(content);
+        dialog.pack();
+        dialog.setLocationRelativeTo(app.frame);
+        dialog.setVisible(true);
+        timer.start();
+        return () -> {
+            timer.stop();
+            dialog.dispose();
+        };
     }
 
     private void paintBrush() {
