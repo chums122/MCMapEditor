@@ -113,6 +113,8 @@ final class EditorTools {
         item(view, "Use Installed Version Automatically", this::hasWorld, this::autoTextures);
         item(view, "Texture Source…", () -> true, this::textureSource);
 
+        item(world, "Saved Maps…", this::hasWorld, this::savedMaps);
+        item(world, "Cleanup…", this::hasWorld, this::cleanup);
         item(world, "Generation Settings…", this::hasWorld, this::generationSettings);
         world.addSeparator();
         item(world, "Go to World Spawn", this::hasWorld, this::goToSpawn);
@@ -543,6 +545,37 @@ final class EditorTools {
                 return path;
             }, result -> app.message.setText("Exported " + result.getFileName()), app::showFailure);
         }
+    }
+
+    private void cleanup() {
+        World world = app.world;
+        app.work("Scanning world for cleanup…", () -> WorldCleanup.scan(world.root, world.dimensions), scan -> {
+            app.message.setText("Cleanup scan complete");
+            var selected = new CleanupDialog(app.frame, world.root, scan).show(app);
+            if (!selected.isEmpty()) {
+                app.mutate("Cleaning world…", app.map.copySelection(), () -> WorldCleanup.apply(world, selected),
+                        count -> count + " files removed");
+            }
+        }, app::showFailure);
+    }
+
+    private void savedMaps() {
+        Path root = app.world.root;
+        app.work("Loading saved maps…", () -> SavedMaps.list(root), maps -> {
+            if (maps.isEmpty()) {
+                app.message.setText("No saved maps");
+                JOptionPane.showMessageDialog(app.frame, "This world has no saved maps.", "Saved Maps",
+                        JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+            var selected = new SavedMapsDialog(app.frame, maps).show();
+            if (selected.isEmpty()) {
+                app.message.setText(maps.size() + " saved maps");
+                return;
+            }
+            app.mutate("Deleting saved maps…", app.map.copySelection(), () -> SavedMaps.delete(root, selected),
+                    count -> count + (count == 1 ? " saved map deleted" : " saved maps deleted"));
+        }, app::showFailure);
     }
 
     private void generationSettings() {

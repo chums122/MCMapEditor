@@ -36,12 +36,26 @@ Close the world in Minecraft or stop its server, then back up the save and open 
 | **Edit** | Fill, replace, delete, cut, copy, paste, clone, or move an XYZ block selection. Rotate or mirror the clipboard. Inspect a block and its block entity data. Count blocks and entities in the selection and export the counts as CSV. |
 | **Brush** | Paint or replace at a fixed height with a round, diamond, or square brush. Stamp the clipboard onto the map, or flood-fill matching blocks inside the current XYZ selection. |
 | **Chunk** | Invert the chunk selection, prune outside it, delete entities by chunk, or generate missing chunks with Superflat layers or installed Minecraft. Delete selected chunks from the toolbar. |
-| **World** | Edit generation settings, go to or set the world spawn, or move a saved player. |
+| **World** | Browse and delete saved maps, edit generation settings, go to or set the world spawn, or move a saved player. |
 | **Structures** | Import to the clipboard or export blocks, block entities, and entities as Sponge v3 `.schem` or Minecraft structure block `.nbt`. Import placement uses the minimum block coordinate you enter. |
 
 Edits write directly to disk. **Undo Last Edit** and **Redo Last Edit** cover the latest world edit in the current session. Chunk deletion clears terrain, entity, and points-of-interest entries, including external chunk files. It leaves free sectors available for Minecraft to reuse.
 
 Block writes require fully generated chunks from 1.21.5 or newer. Open an older chunk in Minecraft to upgrade it before editing its blocks. Block selections are capped at 8,388,608 blocks per operation. Clipboard transfers preserve block states, block entities, and saved entities. Entity transfers require matching Minecraft data versions. Biomes and mod-specific position and orientation fields are outside the clipboard and structure workflows.
+
+### Saved maps
+
+Open **World → Saved Maps** to browse in-game map images by ID. Select a thumbnail to see its enlarged preview, dimension, center coordinates, scale and file path. Filters distinguish maps with pixels, blank maps, locked maps and unreadable files. Blank maps may still be used by plugins.
+
+Use Shift-click for a range, Command-click on macOS or Ctrl-click elsewhere for individual maps, or **Select All Shown** for the filtered list. Changing filters clears the selection. **Delete Selected** asks for confirmation and removes only the selected map data files. The map ID counter, items and frames remain in place. Items and plugins referencing deleted IDs may lose their images. **Edit → Undo Last Edit** restores the batch before the next edit or closing the world.
+
+### World cleanup
+
+**World → Cleanup** lists candidate files and estimated sizes. Nothing starts selected. Click a row to inspect its paths. **Select Junk & Empty** adds Finder metadata, zero-byte numbered level temp files and region files with no indexed chunks. Player rows group UUID-based player records, backups, stats and advancements. Resetting these leaves embedded single-player data in level.dat alone. Scoreboard removal clears teams, objectives and scores.
+
+Distant groups include whole neighboring Overworld terrain regions (including diagonals) at least 32,768 blocks from spawn, plus matching entity and POI files. **Show on Map** closes the dialog and takes you to a sample chunk. Check for builds before deleting. Saved Overworld forced chunks are read-only. Groups containing saved tickets are excluded. Unreadable region headers, unknown ticket formats or external chunk files disable distant cleanup.
+
+Back up the world before deleting. The editor scans again before applying your choices. **Edit → Undo Last Edit** restores the batch until the next edit or closing the world.
 
 ### World generation
 
